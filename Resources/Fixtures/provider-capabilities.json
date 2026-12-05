@@ -1,0 +1,17 @@
+{
+  "provider_name": "agy",
+  "provider_version": "1.5.25",
+  "source_references": true,
+  "test_counts": false,
+  "worker_identity": true,
+  "parentage": true,
+  "terminal_activation": true,
+  "terminal_tab_addressing": false,
+  "probe_notes": {
+    "hook_events_observed": ["SessionStart", "PreToolUse", "PostToolUse", "Stop"],
+    "pre_tool_use_neutral_response": {"decision": "ask"},
+    "post_tool_use_neutral_response": {},
+    "stop_neutral_response": {},
+    "child_agent_linkage": "Child subagents fire hooks with distinct conversationId and rootConversationId == parent conversationId; human-readable worker role is not included on child hook payloads."
+  }
+}

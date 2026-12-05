@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Release arm64)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
+
+      - name: Build Relay
+        run: cmake --build build --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Verify App Bundle
+        run: |
+          file build/app/Relay.app/Contents/MacOS/Relay | grep -q "arm64"
+          codesign --verify --deep --strict build/app/Relay.app
+          test -f build/app/Relay.app/Contents/Resources/Relay.icns
+          test -x build/app/Relay.app/Contents/Helpers/relay
+          test -x build/app/Relay.app/Contents/Helpers/relay-helper
+          test -x build/app/Relay.app/Contents/Helpers/relay-hook

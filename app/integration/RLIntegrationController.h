@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (instancetype)initWithObservatory:(RLObservatoryController *)observatory;
 
 @property (nonatomic, copy, nullable) void (^onTerminalsChanged)(const std::vector<RLTerminalAppInfo> &terminals);
+@property (nonatomic, copy, nullable) void (^onExternalFileModified)(const std::string &fullPath);
 
 - (void)start;
 - (void)stop;
@@ -34,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setActiveProjectRoot:(nullable NSString *)projectRootPath;
 - (void)setObservationPaused:(BOOL)paused;
 - (void)notifySelfSavedFilePath:(NSString *)filePath;
+
+- (BOOL)areProjectHooksEnabledForRoot:(NSString *)projectRoot;
+- (BOOL)installProjectHooksForRoot:(NSString *)projectRoot errorMessage:(NSString * _Nullable * _Nullable)outError;
 
 - (std::vector<RLTerminalAppInfo>)runningTerminals;
 - (RLTerminalActivationResult)openTerminalForSnapshot:(const relay::core::SessionSnapshot &)snapshot;

@@ -140,6 +140,7 @@
 @property (nonatomic, strong) NSTextField *footerModeLabel;
 @property (nonatomic, strong) RLQuickOpenPanel *quickOpenPanel;
 @property (nonatomic, assign) BOOL sidebarCollapsedByWidth;
+@property (nonatomic, assign) BOOL pendingExternalTreeRefresh;
 @end
 
 @implementation RLMainWindowController {
@@ -448,6 +449,38 @@
                                            subtitle:[NSString stringWithUTF8String:res.detail_message.c_str()]];
         }
     };
+    self.sidebarView.onEnableHooksRequested = ^{
+        [weakSelf enableProjectHooksAction:nil];
+    };
+
+    self.integrationController.onExternalFileModified = ^(const std::string &fullPath) {
+        __typeof__(self) s = weakSelf;
+        if (!s) return;
+        [s checkExternalDocumentChanges];
+        if (s->_projectTree.is_open() && !s.pendingExternalTreeRefresh) {
+            std::filesystem::path modifiedPath(fullPath);
+            bool alreadyKnown = false;
+            for (const auto &entry : s->_projectTree.all_files()) {
+                if (entry.full_path == modifiedPath) {
+                    alreadyKnown = true;
+                    break;
+                }
+            }
+            if (!alreadyKnown) {
+                s.pendingExternalTreeRefresh = YES;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(400 * NSEC_PER_MSEC)),
+                               dispatch_get_main_queue(), ^{
+                    __typeof__(self) strong = weakSelf;
+                    if (!strong) return;
+                    strong.pendingExternalTreeRefresh = NO;
+                    if (strong->_projectTree.is_open()) {
+                        strong->_projectTree.refresh();
+                        [strong reloadSidebar];
+                    }
+                });
+            }
+        }
+    };
 
     self.editorWorkspace.onDocumentStateChanged = ^{
         __typeof__(self) s = weakSelf;
@@ -533,7 +566,7 @@
         self.sessionBadgeLabel.stringValue = @"◇ Simulated session";
         self.sessionBadgeLabel.textColor = [RLTheme mutedText];
     } else if (snap.is_connected) {
-        if (!snap.actors.empty() && !snap.tty.empty()) {
+        if (!snap.actors.empty() && !snap.tty.empty() && snap.tty != "fsevents") {
             self.sessionBadgeLabel.stringValue = [NSString stringWithFormat:@"● Live · %s (%s)",
                                                   snap.actors.front().actor_id.c_str(),
                                                   snap.tty.c_str()];
@@ -552,7 +585,12 @@
     NSString *term = snap.terminal_label.empty()
                          ? @">_  Terminal ↗"
                          : [NSString stringWithFormat:@">_  %s ↗", snap.terminal_label.c_str()];
-    NSString *tty = snap.tty.empty() ? @"No active session" : [NSString stringWithUTF8String:snap.tty.c_str()];
+    NSString *tty = @"No active session";
+    if (snap.tty == "fsevents") {
+        tty = @"Live file watcher";
+    } else if (!snap.tty.empty()) {
+        tty = [NSString stringWithUTF8String:snap.tty.c_str()];
+    }
     [self.sidebarView updateSessionSourceTitle:term subtitle:tty];
 }
 
@@ -616,7 +654,18 @@
         }
     }
     [self.sidebarView reloadWithProjectName:projName entries:entries activeFilePath:activePath];
+    [self updateSidebarHooksButton];
     [self updateFooterBranchAndProject];
+}
+
+- (void)updateSidebarHooksButton {
+    if (!_projectTree.is_open()) {
+        [self.sidebarView updateHooksButtonVisible:NO enabled:NO];
+        return;
+    }
+    NSString *rootPath = [NSString stringWithUTF8String:_projectTree.root().string().c_str()];
+    BOOL enabled = rootPath ? [self.integrationController areProjectHooksEnabledForRoot:rootPath] : NO;
+    [self.sidebarView updateHooksButtonVisible:YES enabled:enabled];
 }
 
 - (void)updateFooterBranchAndProject {
@@ -828,8 +877,7 @@
     [self.integrationController setObservationPaused:occluded];
 }
 
-- (void)handleWindowDidBecomeKey:(NSNotification *)note {
-    (void)note;
+- (void)checkExternalDocumentChanges {
     auto changes = _documentStore.check_all_external_changes();
     if (!changes.empty()) {
         uint64_t activeId = _documentStore.active_document_id();
@@ -847,6 +895,11 @@
         }
         [self updateWindowTitle];
     }
+}
+
+- (void)handleWindowDidBecomeKey:(NSNotification *)note {
+    (void)note;
+    [self checkExternalDocumentChanges];
 }
 
 - (void)windowDidResize:(NSNotification *)notification {
@@ -1024,6 +1077,38 @@
 - (IBAction)connectTerminalAction:(id)sender {
     (void)sender;
     [self.integrationController presentConnectTerminalSheetFromWindow:self.window];
+}
+
+- (IBAction)enableProjectHooksAction:(nullable id)sender {
+    (void)sender;
+    if (!_projectTree.is_open()) {
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = @"Open a Project Folder First";
+        alert.informativeText = @"Open a project folder (⌘O) before enabling Relay project hooks.";
+        [alert addButtonWithTitle:@"OK"];
+        [alert beginSheetModalForWindow:self.window completionHandler:nil];
+        return;
+    }
+
+    NSString *rootPath = [NSString stringWithUTF8String:_projectTree.root().string().c_str()];
+    NSString *err = nil;
+    BOOL ok = [self.integrationController installProjectHooksForRoot:rootPath errorMessage:&err];
+    [self updateSidebarHooksButton];
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    if (ok) {
+        alert.messageText = @"Project Hooks Enabled";
+        alert.informativeText = [NSString stringWithFormat:
+                                 @"Installed Relay observer hooks at:\n%@\n\n"
+                                 @"Supported AI CLIs working in this folder will now stream tool calls and subagent activity directly to Relay Observatory.",
+                                 [[rootPath stringByAppendingPathComponent:@".agents"] stringByAppendingPathComponent:@"hooks.json"]];
+    } else {
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = @"Could Not Enable Project Hooks";
+        alert.informativeText = err ?: @"Failed to write .agents/hooks.json.";
+    }
+    [alert addButtonWithTitle:@"OK"];
+    [alert beginSheetModalForWindow:self.window completionHandler:nil];
 }
 
 @end

@@ -308,8 +308,13 @@ void test_workspace_observer_helpers() {
     assert(is_ignored_workspace_relpath(".git/HEAD"));
     assert(is_ignored_workspace_relpath("build/app/Relay.app"));
     assert(is_ignored_workspace_relpath("node_modules/pkg/index.js"));
+    assert(is_ignored_workspace_relpath(".next/server/app.js"));
+    assert(is_ignored_workspace_relpath(".turbo/cache/hash"));
+    assert(is_ignored_workspace_relpath("target/debug/relay"));
+    assert(is_ignored_workspace_relpath("Pods/Manifest.lock"));
     assert(is_ignored_workspace_relpath("src/.relay-tmp-123"));
     assert(!is_ignored_workspace_relpath("Sources/Timeline.swift"));
+    assert(!is_ignored_workspace_relpath("app/relay/page.tsx"));
     assert(!is_ignored_workspace_relpath("app/src/RLAppDelegate.mm"));
 
     TempDir tmp("relay_ws_obs_test");

@@ -43,6 +43,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (IBAction)openTidepoolDemoAction:(nullable id)sender;
 - (IBAction)stepSimulatedEventAction:(nullable id)sender;
 - (IBAction)connectTerminalAction:(nullable id)sender;
+- (IBAction)enableProjectHooksAction:(nullable id)sender;
 
 @end
 

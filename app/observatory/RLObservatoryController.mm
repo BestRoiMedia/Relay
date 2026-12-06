@@ -220,9 +220,12 @@
         }
     }
     bool newMatchesProject = !_activeProjectRoot.empty() && registration.project_root == _activeProjectRoot;
+    bool currentIsFallbackWatcher = (_selectedRunId.rfind("workspace-fs-", 0) == 0);
+    bool newIsFallbackWatcher = (registration.run_id.rfind("workspace-fs-", 0) == 0);
     if (isNew && (_selectedRunId.empty() || _selectedRunId == "tidepool-01" ||
                   _liveReducers.find(_selectedRunId) == _liveReducers.end() ||
-                  (newMatchesProject && !currentMatchesProject))) {
+                  (newMatchesProject && !currentMatchesProject) ||
+                  (newMatchesProject && currentIsFallbackWatcher && !newIsFallbackWatcher))) {
         _selectedRunId = registration.run_id;
     }
 

@@ -93,6 +93,8 @@ static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView"
 @property (nonatomic, strong) NSTableView *tableView;
 @property (nonatomic, strong) NSButton *terminalButton;
 @property (nonatomic, strong) NSTextField *terminalSubtitleLabel;
+@property (nonatomic, strong) NSButton *hooksButton;
+@property (nonatomic, strong) NSLayoutConstraint *hooksButtonHeightConstraint;
 @property (nonatomic, copy, nullable) NSString *activeFilePath;
 @end
 
@@ -192,6 +194,22 @@ static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView"
     [self addSubview:termSub];
     self.terminalSubtitleLabel = termSub;
 
+    NSButton *hooksBtn = [NSButton buttonWithTitle:@"Enable Project Hooks" target:self action:@selector(handleEnableHooks:)];
+    hooksBtn.bordered = NO;
+    hooksBtn.wantsLayer = YES;
+    hooksBtn.layer.cornerRadius = 4.0;
+    hooksBtn.layer.borderWidth = 1.0;
+    hooksBtn.layer.borderColor = [RLTheme controlBorderColor].CGColor;
+    hooksBtn.layer.backgroundColor = [RLTheme raisedSurface].CGColor;
+    hooksBtn.font = [RLTheme uiFontOfSize:11.0 weight:NSFontWeightMedium];
+    hooksBtn.contentTintColor = [RLTheme mintAccent];
+    hooksBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    hooksBtn.hidden = YES;
+    hooksBtn.toolTip = @"Install .agents/hooks.json in this project for richer AI tool tracking";
+    [self addSubview:hooksBtn];
+    self.hooksButton = hooksBtn;
+    self.hooksButtonHeightConstraint = [hooksBtn.heightAnchor constraintEqualToConstant:0.0];
+
     [NSLayoutConstraint activateConstraints:@[
         [headerKicker.topAnchor constraintEqualToAnchor:self.topAnchor constant:14.0],
         [headerKicker.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
@@ -222,7 +240,12 @@ static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView"
 
         [termSub.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
         [termSub.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-12.0],
-        [termSub.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-12.0],
+        [termSub.bottomAnchor constraintEqualToAnchor:hooksBtn.topAnchor constant:-8.0],
+
+        [hooksBtn.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14.0],
+        [hooksBtn.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14.0],
+        [hooksBtn.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-12.0],
+        self.hooksButtonHeightConstraint,
     ]];
 }
 
@@ -243,6 +266,11 @@ static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView"
 - (void)handleOpenTerminal:(id)sender {
     (void)sender;
     if (self.onOpenTerminalRequested) self.onOpenTerminalRequested();
+}
+
+- (void)handleEnableHooks:(id)sender {
+    (void)sender;
+    if (self.onEnableHooksRequested) self.onEnableHooksRequested();
 }
 
 - (void)handleTableRowClick:(id)sender {
@@ -276,6 +304,22 @@ static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView"
 - (void)updateSessionSourceTitle:(NSString *)title subtitle:(NSString *)subtitle {
     self.terminalButton.title = title ?: @">_  Terminal ↗";
     self.terminalSubtitleLabel.stringValue = subtitle ?: @"";
+}
+
+- (void)updateHooksButtonVisible:(BOOL)visible enabled:(BOOL)hooksEnabled {
+    self.hooksButton.hidden = !visible;
+    self.hooksButtonHeightConstraint.constant = visible ? 24.0 : 0.0;
+    if (hooksEnabled) {
+        self.hooksButton.title = @"Hooks Enabled ✓";
+        self.hooksButton.contentTintColor = [RLTheme mintAccent];
+        self.hooksButton.layer.backgroundColor = [RLTheme activeRowBackground].CGColor;
+        self.hooksButton.layer.borderColor = [RLTheme mintAccent].CGColor;
+    } else {
+        self.hooksButton.title = @"Enable Project Hooks";
+        self.hooksButton.contentTintColor = [RLTheme primaryText];
+        self.hooksButton.layer.backgroundColor = [RLTheme raisedSurface].CGColor;
+        self.hooksButton.layer.borderColor = [RLTheme controlBorderColor].CGColor;
+    }
 }
 
 #pragma mark - NSTableViewDataSource & NSTableViewDelegate

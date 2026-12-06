@@ -88,6 +88,7 @@ static void rl_fsevents_callback(ConstFSEventStreamRef streamRef,
     BOOL _observationPaused;
     std::mutex _stateMutex;
     std::unordered_map<int32_t, TrackedDetectedSession> _detectedSessions;
+    std::unordered_map<std::string, TrackedDetectedSession> _fsWatcherSessions; // project_root -> fallback FSEvents session
     std::unordered_map<std::string, BridgeSessionMeta> _bridgeSessions;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> _recentSelfSaves;
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> _recentFsEvents;
@@ -532,27 +533,53 @@ static void rl_fsevents_callback(ConstFSEventStreamRef streamRef,
     });
 }
 
+- (BOOL)areProjectHooksEnabledForRoot:(NSString *)projectRoot {
+    if (!projectRoot || projectRoot.length == 0) return NO;
+    NSString *hooksPath = [[projectRoot stringByAppendingPathComponent:@".agents"] stringByAppendingPathComponent:@"hooks.json"];
+    NSString *content = [NSString stringWithContentsOfFile:hooksPath encoding:NSUTF8StringEncoding error:nil];
+    return (content && [content containsString:@"relay-observer"]);
+}
+
+- (BOOL)installProjectHooksForRoot:(NSString *)projectRoot errorMessage:(NSString * _Nullable * _Nullable)outError {
+    if (!projectRoot || projectRoot.length == 0) {
+        if (outError) *outError = @"No project folder is open.";
+        return NO;
+    }
+    NSString *relayPath = bundled_relay_cli_path();
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSURL fileURLWithPath:relayPath];
+    task.arguments = @[@"hook-install", projectRoot];
+    NSPipe *errPipe = [NSPipe pipe];
+    task.standardError = errPipe;
+    task.standardOutput = [NSPipe pipe];
+
+    NSError *launchErr = nil;
+    if (![task launchAndReturnError:&launchErr]) {
+        if (outError) *outError = launchErr.localizedDescription ?: @"Failed to run bundled relay CLI.";
+        return NO;
+    }
+    [task waitUntilExit];
+    if (task.terminationStatus != 0) {
+        NSData *errData = [[errPipe fileHandleForReading] readDataToEndOfFile];
+        NSString *errStr = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding];
+        if (outError) *outError = (errStr.length > 0) ? errStr : @"hook-install exited with an error.";
+        return NO;
+    }
+    return YES;
+}
+
 - (void)handleFSEventsPaths:(NSArray<NSString *> *)paths flags:(const FSEventStreamEventFlags *)flags {
     if (!paths || paths.count == 0) return;
 
+    std::vector<relay::bridge::RunRegistration> newRegistrations;
     std::vector<relay::core::EventEnvelope> fsEvents;
+    std::vector<std::string> modifiedFullPaths;
     const auto nowMono = std::chrono::steady_clock::now();
     const std::string nowIso = relay::bridge::current_iso8601_utc();
 
     {
         std::lock_guard<std::mutex> lock(_stateMutex);
         if (_activeProjectRoot.empty()) return;
-
-        // Only emit FSEvents file.written records when an auto-detected agent is actively running in this folder
-        // (and no explicit relay-watch hook session is already handling this project).
-        TrackedDetectedSession *targetSession = nullptr;
-        for (auto &[_, sess] : _detectedSessions) {
-            if (sess.project_root == _activeProjectRoot) {
-                targetSession = &sess;
-                break;
-            }
-        }
-        if (!targetSession) return;
 
         // Prune stale self-save entries (> 3s)
         for (auto it = _recentSelfSaves.begin(); it != _recentSelfSaves.end(); ) {
@@ -563,7 +590,14 @@ static void rl_fsevents_callback(ConstFSEventStreamRef streamRef,
             }
         }
 
+        // First filter to genuine non-ignored, non-self-saved project files
         std::filesystem::path rootFs(_activeProjectRoot);
+        struct FileHit {
+            std::string full_path;
+            std::string rel_path;
+        };
+        std::vector<FileHit> hits;
+
         for (NSUInteger i = 0; i < paths.count; ++i) {
             FSEventStreamEventFlags fl = flags[i];
             if ((fl & kFSEventStreamEventFlagItemIsDir) != 0) continue;
@@ -582,7 +616,6 @@ static void rl_fsevents_callback(ConstFSEventStreamRef streamRef,
             auto canon = std::filesystem::weakly_canonical(p, ec);
             if (ec) continue;
 
-            // Ignore files saved by Relay itself
             auto selfIt = _recentSelfSaves.find(canon.string());
             if (selfIt != _recentSelfSaves.end() &&
                 (nowMono - selfIt->second) < std::chrono::milliseconds(2000)) {
@@ -596,39 +629,115 @@ static void rl_fsevents_callback(ConstFSEventStreamRef streamRef,
                 continue;
             }
 
-            // Debounce rapid duplicate FSEvents on the same file within 600 ms
             auto dupIt = _recentFsEvents.find(relStr);
             if (dupIt != _recentFsEvents.end() &&
                 (nowMono - dupIt->second) < std::chrono::milliseconds(600)) {
                 continue;
             }
             _recentFsEvents[relStr] = nowMono;
+            hits.push_back(FileHit{canon.string(), relStr});
+            modifiedFullPaths.push_back(canon.string());
+        }
 
+        if (hits.empty()) return;
+
+        // Route edits to an active detected agent in this folder if present,
+        // otherwise create/use a live Workspace Watcher session so edits from any external AI/tool still appear!
+        TrackedDetectedSession *targetSession = nullptr;
+        for (auto &[_, sess] : _detectedSessions) {
+            if (sess.project_root == _activeProjectRoot) {
+                targetSession = &sess;
+                break;
+            }
+        }
+
+        if (!targetSession) {
+            auto fsIt = _fsWatcherSessions.find(_activeProjectRoot);
+            if (fsIt == _fsWatcherSessions.end()) {
+                size_t rootHash = std::hash<std::string>{}(_activeProjectRoot);
+                std::string runId = "workspace-fs-" + std::to_string(rootHash);
+                std::string projectName = rootFs.filename().string();
+
+                TrackedDetectedSession ts;
+                ts.run_id = runId;
+                ts.agent_key = "workspace";
+                ts.display_name = "Workspace";
+                ts.project_root = _activeProjectRoot;
+                ts.next_seq = 1;
+
+                relay::bridge::RunRegistration reg;
+                reg.run_id = runId;
+                reg.project_root = _activeProjectRoot;
+                reg.terminal_app = "Terminal";
+                reg.tty = "fsevents";
+                reg.started_at = nowIso;
+                reg.origin = relay::core::SessionOrigin::Live;
+                reg.capabilities.source_references = true;
+                reg.capabilities.terminal_activation = true;
+                reg.capabilities.provider_name = "Workspace Watcher";
+                newRegistrations.push_back(std::move(reg));
+
+                relay::core::EventEnvelope startEv;
+                startEv.v = 1;
+                startEv.run_id = runId;
+                startEv.event_id = "fs-start-" + std::to_string(rootHash);
+                startEv.seq = ts.next_seq++;
+                startEv.observed_at = nowIso;
+                startEv.source = "fsevents";
+                startEv.kind = "session.started";
+                startEv.actor_id = "Workspace";
+                startEv.payload = nlohmann::json{
+                    {"title", projectName + " · Live file activity"},
+                    {"project", projectName},
+                    {"terminal", "fsevents"},
+                    {"evidence", "Observed external file modifications in " + projectName}
+                };
+                fsEvents.push_back(std::move(startEv));
+
+                auto [insIt, _] = _fsWatcherSessions.emplace(_activeProjectRoot, std::move(ts));
+                fsIt = insIt;
+            }
+            targetSession = &fsIt->second;
+        }
+
+        for (const auto &hit : hits) {
             relay::core::EventEnvelope ev;
             ev.v = 1;
             ev.run_id = targetSession->run_id;
             ev.seq = targetSession->next_seq++;
-            ev.event_id = "fs-" + std::to_string(ev.seq) + "-" + relStr;
+            ev.event_id = "fs-" + std::to_string(ev.seq) + "-" + hit.rel_path;
             ev.observed_at = nowIso;
             ev.source = "fsevents";
             ev.kind = "file.written";
             ev.actor_id = targetSession->display_name;
             ev.payload = nlohmann::json{
-                {"relativePath", relStr},
-                {"changeLabel", "Modified in workspace"}
+                {"relativePath", hit.rel_path},
+                {"changeLabel", "Modified externally"}
             };
             fsEvents.push_back(std::move(ev));
         }
     }
 
-    if (fsEvents.empty()) return;
+    if (newRegistrations.empty() && fsEvents.empty() && modifiedFullPaths.empty()) return;
 
     __weak RLIntegrationController *weakSelf = self;
     dispatch_async(dispatch_get_main_queue(), ^{
         RLIntegrationController *strongSelf = weakSelf;
-        RLObservatoryController *obs = strongSelf ? strongSelf->_observatory : nil;
-        if (!obs) return;
-        [obs ingestLiveEvents:fsEvents];
+        if (!strongSelf) return;
+        RLObservatoryController *obs = strongSelf->_observatory;
+        if (obs) {
+            for (const auto &reg : newRegistrations) {
+                [obs upsertLiveSessionRegistration:reg connected:YES];
+            }
+            if (!fsEvents.empty()) {
+                [obs ingestLiveEvents:fsEvents];
+            }
+        }
+        if (strongSelf.onExternalFileModified) {
+            for (const auto &fp : modifiedFullPaths) {
+                strongSelf.onExternalFileModified(fp);
+            }
+        }
     });
 }
 

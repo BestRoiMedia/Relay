@@ -13,12 +13,14 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onToggleDirectory)(const std::string &relativePath);
 @property (nonatomic, copy, nullable) void (^onOpenFolderRequested)(void);
 @property (nonatomic, copy, nullable) void (^onOpenTerminalRequested)(void);
+@property (nonatomic, copy, nullable) void (^onEnableHooksRequested)(void);
 
 - (void)reloadWithProjectName:(NSString *)projectName
                       entries:(const std::vector<relay::documents::ProjectEntry> &)entries
                activeFilePath:(nullable NSString *)activeFilePath;
 
 - (void)updateSessionSourceTitle:(NSString *)title subtitle:(NSString *)subtitle;
+- (void)updateHooksButtonVisible:(BOOL)visible enabled:(BOOL)hooksEnabled;
 
 @end
 

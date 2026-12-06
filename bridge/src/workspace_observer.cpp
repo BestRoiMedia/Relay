@@ -112,8 +112,11 @@ bool is_ignored_workspace_relpath(std::string_view relative_path) {
     for (const auto& part : p) {
         std::string s = part.string();
         if (s == ".git" || s == "build" || s == ".build" || s == "dist" ||
-            s == "node_modules" || s == ".DS_Store" || s == ".Trash" ||
-            s == "DerivedData" || s == "__pycache__" || s == ".venv") {
+            s == ".next" || s == ".nuxt" || s == ".vercel" || s == ".turbo" || s == ".cache" ||
+            s == "node_modules" || s == ".DS_Store" || s == ".Trash" || s == ".swiftpm" ||
+            s == "DerivedData" || s == "target" || s == "Pods" || s == ".gradle" ||
+            s == "__pycache__" || s == ".venv" || s == "venv" ||
+            s == "Intermediate" || s == "Binaries" || s == "Saved" || s == "Temp") {
             return true;
         }
         if (s.rfind(".relay-", 0) == 0 || s.rfind(".#", 0) == 0) {
@@ -197,7 +200,17 @@ std::vector<DetectedAgentProcess> scan_agents_in_project(const std::filesystem::
         std::string cwd = vpi.pvi_cdir.vip_path;
         if (cwd.empty()) continue;
 
-        if (!is_path_within_project(cwd, canon_root)) {
+        bool matches = is_path_within_project(cwd, canon_root);
+        if (!matches) {
+            // Also match if agent was launched in a parent workspace folder (deeper than $HOME)
+            const char* home = std::getenv("HOME");
+            std::filesystem::path home_p = home ? std::filesystem::path(home) : std::filesystem::path("/");
+            if (is_path_within_project(canon_root, cwd) &&
+                !is_path_within_project(home_p, cwd)) {
+                matches = true;
+            }
+        }
+        if (!matches) {
             continue;
         }
 

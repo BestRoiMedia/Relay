@@ -325,6 +325,7 @@
     [sessMenu addItemWithTitle:@"Open Tidepool Demo" action:@selector(openTidepoolDemoAction:) keyEquivalent:@""];
     [sessMenu addItemWithTitle:@"Step Simulated Event" action:@selector(stepSimulatedEventAction:) keyEquivalent:@""];
     [sessMenu addItem:[NSMenuItem separatorItem]];
+    [sessMenu addItemWithTitle:@"Enable Project Hooks for Open Folder" action:@selector(enableProjectHooksAction:) keyEquivalent:@""];
     [sessMenu addItemWithTitle:@"Connect Terminal…" action:@selector(connectTerminalAction:) keyEquivalent:@""];
     [sessMenu addItemWithTitle:@"Clear History" action:@selector(clearObservatoryHistory:) keyEquivalent:@""];
     sessItem.submenu = sessMenu;

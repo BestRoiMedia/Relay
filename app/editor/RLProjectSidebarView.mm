@@ -1,25 +1,21 @@
 #import "RLProjectSidebarView.h"
 #import "RLTheme.h"
 
-@interface RLSidebarRowView : NSView
+static NSUserInterfaceItemIdentifier const kSidebarCellID = @"RLSidebarCellView";
+
+@interface RLSidebarCellView : NSTableCellView
 @property (nonatomic, assign) BOOL isDirectory;
 @property (nonatomic, assign) BOOL isExpanded;
 @property (nonatomic, assign) BOOL isActiveFile;
 @property (nonatomic, assign) int depth;
 @property (nonatomic, assign) relay::documents::FileBadge badge;
-@property (nonatomic, copy) NSString *name;
-@property (nonatomic, copy) NSString *fullPath;
-@property (nonatomic, copy) NSString *relativePath;
-@property (nonatomic, copy, nullable) void (^onClick)(RLSidebarRowView *row);
+@property (nonatomic, copy) NSString *entryName;
 @end
 
-@implementation RLSidebarRowView
+@implementation RLSidebarCellView
 
-- (void)mouseDown:(NSEvent *)event {
-    (void)event;
-    if (self.onClick) {
-        self.onClick(self);
-    }
+- (BOOL)isFlipped {
+    return YES;
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -27,7 +23,9 @@
 
     if (self.isActiveFile && !self.isDirectory) {
         [[RLTheme activeRowBackground] setFill];
-        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 8.0, 1.0) xRadius:5.0 yRadius:5.0];
+        NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(self.bounds, 8.0, 1.0)
+                                                             xRadius:5.0
+                                                             yRadius:5.0];
         [pill fill];
     }
 
@@ -44,9 +42,10 @@
             NSFontAttributeName: [RLTheme uiFontOfSize:12.5 weight:NSFontWeightSemibold],
             NSForegroundColorAttributeName: [RLTheme primaryText]
         };
-        [self.name drawAtPoint:NSMakePoint(indent + 15.0, 5.0) withAttributes:dirAttrs];
+        CGFloat maxW = MAX(10.0, NSWidth(self.bounds) - indent - 24.0);
+        [self.entryName drawInRect:NSMakeRect(indent + 15.0, 5.0, maxW, 18.0) withAttributes:dirAttrs];
     } else {
-        NSString *badgeText = @"•";
+        NSString *badgeText = @"◦";
         NSColor *badgeColor = [RLTheme quietText];
         switch (self.badge) {
             case relay::documents::FileBadge::Swift:
@@ -77,29 +76,24 @@
             NSFontAttributeName: [RLTheme uiFontOfSize:12.5 weight:self.isActiveFile ? NSFontWeightMedium : NSFontWeightRegular],
             NSForegroundColorAttributeName: self.isActiveFile ? [RLTheme activeFileText] : [RLTheme mutedText]
         };
-        [self.name drawInRect:NSMakeRect(indent + MAX(16.0, bSize.width + 6.0), 5.0, NSWidth(self.bounds) - indent - 28.0, 18.0)
-               withAttributes:fAttrs];
+        CGFloat x = indent + MAX(16.0, bSize.width + 6.0);
+        CGFloat maxW = MAX(10.0, NSWidth(self.bounds) - x - 12.0);
+        [self.entryName drawInRect:NSMakeRect(x, 5.0, maxW, 18.0) withAttributes:fAttrs];
     }
 }
 
 @end
 
-@interface RLSidebarDocumentView : NSView
-@end
-
-@implementation RLSidebarDocumentView
-- (BOOL)isFlipped {
-    return YES;
+@interface RLProjectSidebarView () <NSTableViewDataSource, NSTableViewDelegate> {
+    std::vector<relay::documents::ProjectEntry> _entries;
 }
-@end
-
-@interface RLProjectSidebarView ()
 @property (nonatomic, strong) NSTextField *projectTitleLabel;
 @property (nonatomic, strong) NSButton *openFolderButton;
 @property (nonatomic, strong) NSScrollView *scrollView;
-@property (nonatomic, strong) NSStackView *treeStack;
+@property (nonatomic, strong) NSTableView *tableView;
 @property (nonatomic, strong) NSButton *terminalButton;
 @property (nonatomic, strong) NSTextField *terminalSubtitleLabel;
+@property (nonatomic, copy, nullable) NSString *activeFilePath;
 @end
 
 @implementation RLProjectSidebarView
@@ -138,21 +132,25 @@
     [self addSubview:openBtn];
     self.openFolderButton = openBtn;
 
-    NSStackView *stack = [[NSStackView alloc] initWithFrame:NSZeroRect];
-    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
-    stack.alignment = NSLayoutAttributeLeading;
-    stack.spacing = 1.0;
-    stack.translatesAutoresizingMaskIntoConstraints = NO;
-    self.treeStack = stack;
+    // Virtualized NSTableView — O(visible rows) memory & layout even for 25,000+ project entries
+    NSTableView *tv = [[NSTableView alloc] initWithFrame:NSZeroRect];
+    tv.headerView = nil;
+    tv.backgroundColor = [NSColor clearColor];
+    tv.rowHeight = 26.0;
+    tv.intercellSpacing = NSZeroSize;
+    tv.selectionHighlightStyle = NSTableViewSelectionHighlightStyleNone;
+    tv.usesAlternatingRowBackgroundColors = NO;
+    tv.style = NSTableViewStylePlain;
+    tv.dataSource = self;
+    tv.delegate = self;
+    tv.target = self;
+    tv.action = @selector(handleTableRowClick:);
 
-    NSView *docContainer = [[RLSidebarDocumentView alloc] initWithFrame:NSMakeRect(0, 0, 192, 400)];
-    [docContainer addSubview:stack];
-    [NSLayoutConstraint activateConstraints:@[
-        [stack.topAnchor constraintEqualToAnchor:docContainer.topAnchor constant:4.0],
-        [stack.leadingAnchor constraintEqualToAnchor:docContainer.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:docContainer.trailingAnchor],
-        [stack.bottomAnchor constraintLessThanOrEqualToAnchor:docContainer.bottomAnchor constant:-8.0]
-    ]];
+    NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:@"file"];
+    col.resizingMask = NSTableColumnAutoresizingMask;
+    [tv addTableColumn:col];
+    tv.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
+    self.tableView = tv;
 
     NSScrollView *sv = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     sv.translatesAutoresizingMaskIntoConstraints = NO;
@@ -160,7 +158,7 @@
     sv.borderType = NSNoBorder;
     sv.hasVerticalScroller = YES;
     sv.autohidesScrollers = YES;
-    sv.documentView = docContainer;
+    sv.documentView = tv;
     [self addSubview:sv];
     self.scrollView = sv;
 
@@ -247,60 +245,68 @@
     if (self.onOpenTerminalRequested) self.onOpenTerminalRequested();
 }
 
+- (void)handleTableRowClick:(id)sender {
+    (void)sender;
+    NSInteger row = self.tableView.clickedRow;
+    if (row < 0 || static_cast<size_t>(row) >= _entries.size()) return;
+
+    const auto &entry = _entries[static_cast<size_t>(row)];
+    if (entry.is_directory) {
+        if (self.onToggleDirectory) {
+            self.onToggleDirectory(entry.relative_path);
+        }
+    } else {
+        if (self.onOpenFilePath) {
+            self.onOpenFilePath(entry.full_path.string());
+        }
+    }
+}
+
 - (void)reloadWithProjectName:(NSString *)projectName
                       entries:(const std::vector<relay::documents::ProjectEntry> &)entries
                activeFilePath:(nullable NSString *)activeFilePath {
     BOOL hasProject = (projectName.length > 0);
     self.projectTitleLabel.stringValue = hasProject ? projectName : @"No Folder Open";
     self.openFolderButton.hidden = hasProject;
-
-    for (NSView *sub in [self.treeStack.arrangedSubviews copy]) {
-        [self.treeStack removeArrangedSubview:sub];
-        [sub removeFromSuperview];
-    }
-
-    __weak __typeof__(self) weakSelf = self;
-    for (const auto &entry : entries) {
-        RLSidebarRowView *row = [[RLSidebarRowView alloc] initWithFrame:NSZeroRect];
-        row.translatesAutoresizingMaskIntoConstraints = NO;
-        row.isDirectory = entry.is_directory;
-        row.isExpanded = entry.is_expanded;
-        row.depth = entry.depth;
-        row.badge = entry.badge;
-        row.name = [NSString stringWithUTF8String:entry.name.c_str()];
-        row.fullPath = [NSString stringWithUTF8String:entry.full_path.string().c_str()];
-        row.relativePath = [NSString stringWithUTF8String:entry.relative_path.c_str()];
-        row.isActiveFile = (activeFilePath != nil && [row.fullPath isEqualToString:activeFilePath]);
-
-        row.onClick = ^(RLSidebarRowView *clicked) {
-            __typeof__(self) strongSelf = weakSelf;
-            if (!strongSelf) return;
-            if (clicked.isDirectory) {
-                if (strongSelf.onToggleDirectory) {
-                    strongSelf.onToggleDirectory(clicked.relativePath.UTF8String);
-                }
-            } else {
-                if (strongSelf.onOpenFilePath) {
-                    strongSelf.onOpenFilePath(clicked.fullPath.UTF8String);
-                }
-            }
-        };
-
-        [self.treeStack addArrangedSubview:row];
-        [NSLayoutConstraint activateConstraints:@[
-            [row.heightAnchor constraintEqualToConstant:26.0],
-            [row.widthAnchor constraintEqualToAnchor:self.treeStack.widthAnchor]
-        ]];
-    }
-
-    NSView *docView = self.scrollView.documentView;
-    CGFloat contentH = MAX(200.0, entries.size() * 27.0 + 16.0);
-    docView.frame = NSMakeRect(0, 0, MAX(180.0, NSWidth(self.bounds)), contentH);
+    self.activeFilePath = activeFilePath;
+    _entries = entries;
+    [self.tableView reloadData];
 }
 
 - (void)updateSessionSourceTitle:(NSString *)title subtitle:(NSString *)subtitle {
     self.terminalButton.title = title ?: @">_  Terminal ↗";
     self.terminalSubtitleLabel.stringValue = subtitle ?: @"";
+}
+
+#pragma mark - NSTableViewDataSource & NSTableViewDelegate
+
+- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView {
+    (void)tableView;
+    return static_cast<NSInteger>(_entries.size());
+}
+
+- (nullable NSView *)tableView:(NSTableView *)tableView
+            viewForTableColumn:(nullable NSTableColumn *)tableColumn
+                           row:(NSInteger)row {
+    (void)tableColumn;
+    if (row < 0 || static_cast<size_t>(row) >= _entries.size()) return nil;
+
+    RLSidebarCellView *cell = [tableView makeViewWithIdentifier:kSidebarCellID owner:self];
+    if (!cell) {
+        cell = [[RLSidebarCellView alloc] initWithFrame:NSMakeRect(0, 0, NSWidth(tableView.bounds), 26.0)];
+        cell.identifier = kSidebarCellID;
+    }
+
+    const auto &entry = _entries[static_cast<size_t>(row)];
+    cell.isDirectory = entry.is_directory;
+    cell.isExpanded = entry.is_expanded;
+    cell.depth = entry.depth;
+    cell.badge = entry.badge;
+    cell.entryName = [NSString stringWithUTF8String:entry.name.c_str()] ?: @"";
+    NSString *fullPath = [NSString stringWithUTF8String:entry.full_path.string().c_str()];
+    cell.isActiveFile = (self.activeFilePath != nil && fullPath != nil && [fullPath isEqualToString:self.activeFilePath]);
+    [cell setNeedsDisplay:YES];
+    return cell;
 }
 
 @end

@@ -8,13 +8,35 @@ namespace relay::documents {
 
 namespace {
 
+constexpr int kMaxScanDepth = 12;
+constexpr size_t kMaxIndexedEntries = 25000;
+constexpr size_t kAutoCollapseThreshold = 60;
+
 bool should_skip_entry(std::string_view name) {
     return name == ".git" ||
            name == "build" ||
            name == ".build" ||
+           name == "dist" ||
+           name == ".next" ||
+           name == ".nuxt" ||
+           name == ".vercel" ||
+           name == ".turbo" ||
+           name == ".cache" ||
            name == ".DS_Store" ||
            name == "node_modules" ||
-           name == ".swiftpm";
+           name == ".swiftpm" ||
+           name == ".venv" ||
+           name == "venv" ||
+           name == "__pycache__" ||
+           name == "DerivedData" ||
+           name == "target" ||
+           name == "Pods" ||
+           name == ".gradle" ||
+           name == "Intermediate" ||
+           name == "Binaries" ||
+           name == "Saved" ||
+           name == "Library" ||
+           name == "Temp";
 }
 
 std::string to_lower_ascii(std::string_view sv) {
@@ -42,6 +64,14 @@ void ProjectTree::open_folder(const std::filesystem::path& root) {
     root_ = ec ? root : canonical;
     collapsed_dirs_.clear();
     refresh();
+    // Collapse directories on large projects so the sidebar stays clean and scannable
+    if (all_entries_.size() > kAutoCollapseThreshold) {
+        for (const auto& entry : all_entries_) {
+            if (entry.is_directory) {
+                collapsed_dirs_.insert(entry.relative_path);
+            }
+        }
+    }
 }
 
 void ProjectTree::clear() {
@@ -68,16 +98,34 @@ std::string ProjectTree::project_name() const {
 }
 
 void ProjectTree::scan_directory(const std::filesystem::path& dir, int depth) {
+    if (depth > kMaxScanDepth || all_entries_.size() >= kMaxIndexedEntries) {
+        return;
+    }
+
     std::error_code ec;
     std::vector<std::filesystem::directory_entry> dirs;
     std::vector<std::filesystem::directory_entry> files;
 
-    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied, ec);
+    if (ec) return;
+
+    for (const auto& entry : it) {
+        if (all_entries_.size() + dirs.size() + files.size() >= kMaxIndexedEntries) {
+            break;
+        }
         std::string name = entry.path().filename().string();
         if (should_skip_entry(name)) continue;
-        if (entry.is_directory(ec)) {
+
+        std::error_code st_ec;
+        auto status = entry.symlink_status(st_ec);
+        if (st_ec) continue;
+        if (std::filesystem::is_symlink(status)) {
+            // Avoid following directory symlinks (prevents infinite cycles)
+            continue;
+        }
+        if (std::filesystem::is_directory(status)) {
             dirs.push_back(entry);
-        } else if (entry.is_regular_file(ec)) {
+        } else if (std::filesystem::is_regular_file(status)) {
             files.push_back(entry);
         }
     }
@@ -89,6 +137,7 @@ void ProjectTree::scan_directory(const std::filesystem::path& dir, int depth) {
     std::sort(files.begin(), files.end(), by_name);
 
     for (const auto& d : dirs) {
+        if (all_entries_.size() >= kMaxIndexedEntries) break;
         auto rel = std::filesystem::relative(d.path(), root_, ec).generic_string();
         ProjectEntry item;
         item.name = d.path().filename().string();
@@ -102,6 +151,7 @@ void ProjectTree::scan_directory(const std::filesystem::path& dir, int depth) {
     }
 
     for (const auto& f : files) {
+        if (all_entries_.size() >= kMaxIndexedEntries) break;
         auto rel = std::filesystem::relative(f.path(), root_, ec).generic_string();
         ProjectEntry item;
         item.name = f.path().filename().string();
@@ -117,7 +167,7 @@ void ProjectTree::scan_directory(const std::filesystem::path& dir, int depth) {
 
 std::vector<ProjectEntry> ProjectTree::visible_entries() const {
     std::vector<ProjectEntry> out;
-    out.reserve(all_entries_.size());
+    out.reserve(std::min<size_t>(all_entries_.size(), 256));
 
     int hidden_below_depth = -1;
     for (const auto& entry : all_entries_) {
@@ -192,7 +242,6 @@ std::vector<QuickOpenMatch> ProjectTree::quick_open_search(std::string_view quer
                     (std::isupper(static_cast<unsigned char>(file.relative_path[ti])) != 0)) {
                     bonus += 12; // word/path boundary
                 }
-                // Extra bonus for matching inside the filename itself
                 auto slash = file.relative_path.rfind('/');
                 if (slash == std::string::npos || ti > slash) {
                     bonus += 8;
@@ -204,7 +253,6 @@ std::vector<QuickOpenMatch> ProjectTree::quick_open_search(std::string_view quer
         }
 
         if (qi == q.size()) {
-            // Slight penalty for longer paths so exact/short filenames win ties
             score -= static_cast<int>(target.size() / 4);
             matches.push_back({file, score, std::move(indices)});
         }

@@ -240,6 +240,45 @@ void test_find_engine() {
     assert(prev_idx.has_value() && *prev_idx == 0);
 }
 
+void test_large_project_tree_skips_heavy_dirs_and_symlink_cycles() {
+    TempDir tmp("large_tree");
+    auto root = tmp.path;
+    std::filesystem::create_directories(root / ".next" / "cache");
+    std::filesystem::create_directories(root / "node_modules" / "pkg");
+    std::filesystem::create_directories(root / "src" / "components");
+    write_bytes(root / ".next" / "cache" / "bundle.js", "skip");
+    write_bytes(root / "node_modules" / "pkg" / "index.js", "skip");
+
+    // Create a symlink cycle pointing back to root
+    std::error_code ec;
+    std::filesystem::create_directory_symlink(root, root / "src" / "loop", ec);
+
+    // Create 120 real files to trigger large-project auto-collapse
+    for (int i = 0; i < 120; ++i) {
+        write_bytes(root / "src" / "components" / ("Comp" + std::to_string(i) + ".tsx"), "export const x = 1;\n");
+    }
+
+    ProjectTree tree;
+    tree.open_folder(root);
+
+    // Heavy dirs & symlink loop must be skipped
+    for (const auto& f : tree.all_files()) {
+        assert(f.relative_path.find(".next") == std::string::npos);
+        assert(f.relative_path.find("node_modules") == std::string::npos);
+        assert(f.relative_path.find("loop") == std::string::npos);
+    }
+    assert(tree.all_files().size() == 120);
+
+    // Auto-collapsed initially so only top-level "src" is visible until expanded
+    auto vis = tree.visible_entries();
+    assert(vis.size() == 1 && vis[0].relative_path == "src" && !vis[0].is_expanded);
+
+    // Expanding "src" then "src/components" reveals all 120 files
+    tree.toggle_expanded("src");
+    tree.toggle_expanded("src/components");
+    assert(tree.visible_entries().size() == 122);
+}
+
 } // namespace
 
 int main() {
@@ -250,6 +289,7 @@ int main() {
     test_document_store_and_workspace_restore();
     test_project_tree_and_quick_open();
     test_find_engine();
+    test_large_project_tree_skips_heavy_dirs_and_symlink_cycles();
     std::cout << "relay_documents_tests: all tests passed.\n";
     return 0;
 }
